@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Digit Face</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif}
+canvas{display:block;width:100%;height:100%}
+#ui{position:fixed;bottom:20px;left:0;right:0;display:flex;gap:10px;justify-content:center;transition:opacity .5s}
+#ui.hide{opacity:0}
+button,label{background:#1b1715;color:#ecd9cb;border:1px solid #6b584c;border-radius:8px;padding:10px 18px;font:inherit;cursor:pointer}
+input{display:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui" dir="rtl">
+  <label>اختر صورة<input type="file" id="file" accept="image/*"></label>
+  <button id="replay">أعد التشكيل</button>
+</div>
+<script>
+// ====== الإعدادات ======
+const COLS = 150;          // الدقة: أكثر = وجه أوضح لكن أثقل
+const DURATION = 7;        // مدة التشكيل بالثواني
+const MIN_LIGHT = 18;      // البكسلات الأغمق من هذا لا ترسم
+const GAMMA = 1.25;        // أكبر = ظلال أعمق، أصغر = وجه أفتح
+
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+let W, H, img = null, parts = [], start = 0;
+const sprites = new Map();
+
+function sprite(color, digit, size){
+  const key = color + digit + size;
+  let s = sprites.get(key);
+  if(!s){
+    s = document.createElement('canvas');
+    s.width = s.height = size;
+    const g = s.getContext('2d');
+    g.font = `bold ${size}px monospace`;
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = color;
+    g.fillText(digit, size/2, size/2);
+    sprites.set(key, s);
+  }
+  return s;
+}
+
+function build(){
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = canvas.width = innerWidth * dpr;
+  H = canvas.height = innerHeight * dpr;
+  if(!img) return;
+  sprites.clear(); parts = [];
+
+  const scale = Math.min(W / img.width, H / img.height) * .92;
+  const dw = img.width * scale, dh = img.height * scale;
+  const rows = Math.round(COLS * img.height / img.width);
+  const off = document.createElement('canvas');
+  off.width = COLS; off.height = rows;
+  const o = off.getContext('2d');
+  o.drawImage(img, 0, 0, COLS, rows);
+  const data = o.getImageData(0, 0, COLS, rows).data;
+  // أغمق وأفتح قيمة في الصورة (مع تجاهل 2% من الأطراف)
+  const lum = [];
+  for(let i = 0; i < data.length; i += 4) lum.push(.299*data[i] + .587*data[i+1] + .114*data[i+2]);
+  lum.sort((m, n) => m - n);
+  const lo = lum[lum.length*.02 | 0], hi = Math.max(lo + 1, lum[lum.length*.98 | 0]);
+  const cell = dw / COLS, size = Math.ceil(cell * 1.6);
+
+  for(let y = 0; y < rows; y++) for(let x = 0; x < COLS; x++){
+    const i = (y * COLS + x) * 4;
+    // تلاشي الحواف حتى تندمج الصورة مع الخلفية السوداء
+    const d = Math.hypot((x/COLS - .5)*2, (y/rows - .5)*2);
+    const fade = Math.max(0, Math.min(1, (1.1 - d) / .35));
+    // تحويل إلى رمادي مع توسيع التباين
+    let l = (.299*data[i] + .587*data[i+1] + .114*data[i+2] - lo) / (hi - lo);
+    l = Math.pow(Math.max(0, Math.min(1, l)), GAMMA) * fade;
+    const v = Math.round(l * 32) / 32 * 255 | 0;
+    if(v < MIN_LIGHT) continue;
+    parts.push({
+      tx: (W - dw)/2 + x*cell, ty: (H - dh)/2 + y*(dh/rows),
+      color: `rgb(${v},${v},${v})`,
+      digit: Math.random()*10 | 0, size,
+      sx: 0, sy: 0, delay: 0, phase: Math.random()*6.28
+    });
+  }
+  restart();
+}
+
+function restart(){
+  for(const p of parts){
+    // نقطة البداية: سحابة دائرية عشوائية
+    const a = Math.random()*6.28, rad = Math.sqrt(Math.random()) * Math.min(W,H) * .6;
+    p.sx = W/2 + Math.cos(a)*rad;
+    p.sy = H/2 + Math.sin(a)*rad;
+    p.delay = Math.random() * .3;
+  }
+  start = performance.now();
+}
+
+const ease = t => t < .5 ? 4*t*t*t : 1 - Math.pow(-2*t + 2, 3)/2;
+
+function frame(now){
+  requestAnimationFrame(frame);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  const t = (now - start) / 1000;
+  for(const p of parts){
+    const k = ease(Math.max(0, Math.min(1, (t/DURATION - p.delay) / .7)));
+    const free = 1 - k;
+    // حركة دوامية تختفي تدريجيا عند الوصول
+    const flowX = Math.sin(p.sy*.008 + t*1.5) * 60 * free;
+    const flowY = Math.cos(p.sx*.008 + t*1.2) * 60 * free;
+    const x = p.sx + (p.tx - p.sx)*k + flowX + Math.sin(t*2 + p.phase)*.6;
+    const y = p.sy + (p.ty - p.sy)*k + flowY + Math.cos(t*2 + p.phase)*.6;
+    if(Math.random() < .004 + free*.05) p.digit = Math.random()*10 | 0;
+    ctx.drawImage(sprite(p.color, p.digit, p.size), x, y);
+  }
+}
+
+const ui = document.getElementById('ui');
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0];
+  if(!f) return;
+  const im = new Image();
+  im.onload = () => { img = im; build(); ui.classList.add('hide'); };
+  im.src = URL.createObjectURL(f);
+};
+document.getElementById('replay').onclick = () => { restart(); ui.classList.add('hide'); };
+canvas.onclick = () => ui.classList.toggle('hide');
+addEventListener('resize', build);
+build();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
